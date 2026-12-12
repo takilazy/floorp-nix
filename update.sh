@@ -1,43 +1,64 @@
+
 #!/usr/bin/env nix-shell
-#!nix-shell -i bash -p curl jq gnused gawk
+#!nix-shell -i bash -p curl jq
 
-set -e
+set -euo pipefail
 
-dirname="$(dirname "$0")"
-currentVersion=$(nix eval --raw -f . floorp-bin-unwrapped.version)
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
-owner=Floorp-Projects
-repo=Floorp
+currentVersion=$(jq -er '.version' sources.json)
 
-release=$(curl -s "https://api.github.com/repos/$owner/$repo/releases/latest")
+release=$(curl -fsSL --retry 3 \
+  "https://api.github.com/repos/Floorp-Projects/Floorp/releases/latest")
 
-latestTag=$(jq -r ".tag_name" <<<"$release")
-latestVersion="$(expr "$latestTag" : 'v\(.*\)')"
+latestVersion=$(jq -er '.tag_name | ltrimstr("v")' <<< "$release")
 
 if [[ "$currentVersion" == "$latestVersion" ]]; then
-    echo "Floorp is up-to-date: ${currentVersion}"
+    echo "Floorp is up-to-date: $currentVersion"
     exit 0
 fi
 
-jq '
+echo "Updating Floorp: $currentVersion -> $latestVersion"
+
+tmp=$(mktemp ./sources.json.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+
+jq -e '
   {
-    version: .tag_name[1:],
+    version: (.tag_name | ltrimstr("v")),
     sources: (
       .assets
       | map(
-          select(.name | (endswith(".tar.xz") or endswith(".dmg")))
-            | {url: .browser_download_url, sha256: (.digest | split(":").[1])}
-        )
-      | map(
-          if .url | contains("linux-aarch64") then
-            {key: "aarch64-linux", value: .}
-          elif .url | contains("linux-x86_64") then
-            {key: "x86_64-linux", value: .}
-          elif .url | contains("macOS-universal") then
-            {key: "aarch64-darwin", value: .}
-          else null end
+          select(
+            .name == "floorp-linux-x86_64.tar.xz" or
+            .name == "floorp-linux-aarch64.tar.xz" or
+            .name == "floorp-macOS-universal.dmg"
+          )
+          | {
+              key: (
+                if .name == "floorp-linux-x86_64.tar.xz"
+                then "x86_64-linux"
+                elif .name == "floorp-linux-aarch64.tar.xz"
+                then "aarch64-linux"
+                else "aarch64-darwin"
+                end
+              ),
+              value: {
+                url: .browser_download_url,
+                sha256: (.digest | sub("^sha256:"; ""))
+              }
+            }
         )
       | from_entries
     )
   }
-' <<<"$release" > "$dirname/sources.json"
+  | select(
+      (.sources | has("x86_64-linux") and has("aarch64-linux"))
+      and
+      all(.sources[]; .sha256 | test("^[a-f0-9]{64}$"))
+    )
+' <<< "$release" > "$tmp"
+
+mv "$tmp" sources.json
+
+echo "Successfully updated to Floorp $latestVersion"
