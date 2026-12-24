@@ -8,7 +8,12 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 currentVersion=$(jq -er '.version' sources.json)
 
-release=$(curl -fsSL --retry 3 \
+headers=()
+if [[ -n ${GITHUB_TOKEN:-} ]]; then
+    headers=(-H "Authorization: Bearer $GITHUB_TOKEN")
+fi
+
+release=$(curl -fsSL --retry 3 "${headers[@]}" \
   "https://api.github.com/repos/Floorp-Projects/Floorp/releases/latest")
 
 latestVersion=$(jq -er '.tag_name | ltrimstr("v")' <<< "$release")
